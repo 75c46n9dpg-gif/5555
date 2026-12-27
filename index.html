@@ -299,22 +299,27 @@
       <div class="p-4 space-y-3 overflow-y-auto flex-1">
         <!-- 上传区 -->
         <label class="block border-2 border-dashed border-indigo-300 bg-indigo-50/50 hover:bg-indigo-50 rounded-2xl p-4 text-center cursor-pointer transition">
-          <input id="pickImageInput" type="file" accept="image/*" class="hidden" />
+          <input id="pickImageInput" type="file" accept="image/*" multiple class="hidden" />
           <svg class="w-7 h-7 text-indigo-600 mx-auto mb-1.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
           </svg>
-          <p class="text-sm font-semibold text-indigo-700">点击选择出库表格图片 / 拍照</p>
-          <p class="text-[11px] text-slate-500 mt-0.5">自动裁切左侧「品名」列进行识别，速度更快、更准确</p>
+          <p class="text-sm font-semibold text-indigo-700">点击一次选择 1 张或多张出库表格图片</p>
+          <p class="text-[11px] text-slate-500 mt-0.5">自动识别「品名」「数量」「订单备注/厨房」「客户/酒店」并按顺序查货位</p>
         </label>
 
-        <!-- 图片裁切预览与宽度调整 -->
+        <!-- 多图缩略预览与模式切换 -->
         <div id="pickCropWrap" class="hidden rounded-2xl border border-slate-200 bg-slate-50 p-3 space-y-2">
           <div class="flex items-center justify-between gap-2 text-xs">
-            <span class="font-semibold text-slate-700">识别区域：左侧 <span id="pickCropLabel">33%</span>（只留品名列最准）</span>
-            <button id="btnRerunOcr" type="button" class="px-2.5 py-1 rounded-lg bg-indigo-600 text-white text-[11px] font-semibold hover:bg-indigo-700 active:scale-95 transition">重新识别</button>
+            <span class="font-semibold text-slate-700">已选 <span id="pickImageCount">0</span> 张表格 · 左侧 <span id="pickCropLabel">100%</span></span>
+            <button id="btnRerunOcr" type="button" class="px-2.5 py-1 rounded-lg bg-indigo-600 text-white text-[11px] font-semibold hover:bg-indigo-700 active:scale-95 transition">重新识别全部</button>
           </div>
-          <input id="pickCropRange" type="range" min="15" max="100" value="33" class="w-full accent-indigo-600" />
-          <div class="max-h-40 overflow-auto rounded-xl border border-slate-200 bg-white">
+          <label class="inline-flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer select-none">
+            <input id="pickFullTableToggle" type="checkbox" checked class="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500" />
+            整表识别（自动带上订单备注/厨房和对应客户/酒店）
+          </label>
+          <input id="pickCropRange" type="range" min="20" max="100" value="100" class="w-full accent-indigo-600" />
+          <div id="pickThumbStrip" class="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5"></div>
+          <div class="max-h-36 overflow-auto rounded-xl border border-slate-200 bg-white">
             <canvas id="pickPreviewCanvas" class="max-w-full h-auto block"></canvas>
           </div>
         </div>
@@ -344,12 +349,15 @@
         </details>
 
         <!-- 配货结果统计与操作条 -->
-        <div id="pickResultBar" class="hidden flex items-center justify-between gap-2 flex-wrap pt-1">
-          <div id="pickSummaryText" class="text-xs font-semibold text-slate-700"></div>
-          <div class="flex items-center gap-1.5">
-            <button id="btnCopyPickList" type="button" class="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition">复制配货单</button>
-            <button id="btnClearPick" type="button" class="px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 text-xs font-semibold transition">清空</button>
+        <div id="pickResultBar" class="hidden space-y-2 pt-1">
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <div id="pickSummaryText" class="text-xs font-semibold text-slate-700"></div>
+            <div class="flex items-center gap-1.5">
+              <button id="btnCopyPickList" type="button" class="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition">复制配货单</button>
+              <button id="btnClearPick" type="button" class="px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 text-xs font-semibold transition">清空</button>
+            </div>
           </div>
+          <div id="pickFilterPills" class="flex items-center gap-1.5 overflow-x-auto no-scrollbar"></div>
         </div>
 
         <!-- 按图片顺序显示的配货列表 -->
@@ -1228,12 +1236,14 @@
       try { localStorage.setItem(BANNER_KEY, "1"); } catch (e) {}
     });
 
-    // ==================== 出库表格图片识别配货 ====================
+    // ==================== 出库表格图片识别配货（多图 + 备注 + 客户） ====================
     let pickState = {
-      imageObj: null,
+      images: [], // { name, dataUrl, img }
       worker: null,
-      results: [], // { order, rawText, checked, candidates: [{ item, score, exp }], selectedIdx, showAll }
-      cropPct: 33
+      results: [], // { imgIndex, order, rawText, orderQty, orderUnit, remark, customer, checked, candidates, selectedIdx, showAll }
+      cropPct: 100,
+      fullTable: true,
+      filterImg: "ALL" // "ALL" | 0 | 1 | ...
     };
 
     function setPickStatus(msg, type = "info", progress = null) {
@@ -1283,7 +1293,7 @@
       return String(str || "")
         .toLowerCase()
         .replace(/（|）/g, "")
-        .replace(/[\s/\()（）\[\]【】*×,，.。·:：;；\-_]+/g, "")
+        .replace(/[\s/\\()（）\[\]【】*×,，.。·:：;；\-_]+/g, "")
         .replace(/gm/g, "g")
         .replace(/公斤/g, "kg")
         .replace(/克/g, "g")
@@ -1316,9 +1326,9 @@
     function tokenizeQuery(q) {
       return String(q || "")
         .toLowerCase()
-        .split(/[\s/\()（）*×,，;；]+/)
+        .split(/[\s/\\()（）*×,，;；]+/)
         .map((t) => t.replace(/^\d+/, "").trim())
-        .filter((t) => t.length >= 2 && !/^(kg|bag|box|pc|gm|冷冻|解冻|新鲜|冰鲜|除冰|冻|件|包|袋|盒|条|只|支)$/.test(t));
+        .filter((t) => t.length >= 2 && !/^(kg|bag|box|pc|gm|case|冷冻|解冻|新鲜|冰鲜|除冰|冻|件|包|袋|盒|条|只|支)$/.test(t));
     }
 
     function scoreItemAgainstLine(line, item) {
@@ -1358,7 +1368,6 @@
         if (s > best) best = s;
       }
 
-      // 若品名和规格合起来高度吻合，额外小幅加分
       if (item.spec && best >= 0.4) {
         const specNorm = normalizeMatchStr(item.spec);
         if (specNorm && (qNorm.includes(specNorm) || specNorm.includes(qNorm))) {
@@ -1370,75 +1379,123 @@
 
     function cleanOcrLine(raw) {
       let s = String(raw || "").trim();
-      // 去掉常见行首序号/符号
       s = s.replace(/^[|｜\[\]【】()（）\s•·]+/, "").replace(/[|｜\]】\s]+$/, "").trim();
       s = s.replace(/^\d{1,3}[\s.、)）]+/, "").trim();
-      // 如果是从整张表复制/识别出的带 tab 或尾部单位数量，截取品名列
       if (s.includes("\t")) s = s.split("\t")[0].trim();
-      s = s.replace(/\s+(KG|BAG|BOX|PC|包|袋|盒|件|桶|罐|瓶|只|条)\s+\d+(\.\d+)?.*$/i, "").trim();
-      // 过滤纯数字、纯英文表头或过短噪点
+      s = s.replace(/\s+(KG|BAG|BOX|PC|CASE|包|袋|盒|件|桶|罐|瓶|只|条)\s+\d+(\.\d+)?.*$/i, "").trim();
       if (!s || s.length < 2) return "";
       if (/^[\d.\s/+\-*]+$/.test(s)) return "";
-      if (/^(品名|名称|货品|商品|单位|数量|客户|备注|欣桥库|诺富特|三星|盛美利亚|万丽|温德姆|香格里拉|现金客户)$/.test(s)) return "";
-      // 必须至少包含一个中文字符
-      if (!/[一-龥]/.test(s)) return "";
+      const sNoSpace = s.replace(/\s+/g, "");
+      if (/^(品名|名称|商品名称|货物名称|货品名称|物料名称|产品名称|库房品名|货品|商品|单位|数量|订单数量|厨房|酒店|供应商|客户|备注|序号|欣桥库)$/.test(sNoSpace)) return "";
+      if (!/[\u4e00-\u9fa5]/.test(s)) return "";
       return s;
     }
 
-    function matchLinesToInventory(lines) {
+    function isHeaderRowObj(name, remark, customer) {
+      const joined = (name + remark + customer).replace(/\s+/g, "");
+      if (!joined) return true;
+      return /(商品名称|货物名称|货品名称|产品名称)/.test(joined) ||
+        (/品名|名称/.test(name.replace(/\s+/g, "")) && /(单位|数量|厨房|酒店|供应商|客户|备注)/.test(joined));
+    }
+
+    function buildMatchedEntry(entry, pool) {
+      const cleaned = cleanOcrLine(entry.rawText);
+      if (!cleaned) return null;
+      const scored = [];
+      for (const item of pool) {
+        const score = scoreItemAgainstLine(cleaned, item);
+        if (score >= 0.42) {
+          scored.push({ item, score, exp: calcExpiryInfo(item) });
+        }
+      }
+      scored.sort((a, b) => {
+        if (Math.abs(b.score - a.score) > 0.04) return b.score - a.score;
+        const aStock = numericQty(a.item.qty) > 0 ? 1 : 0;
+        const bStock = numericQty(b.item.qty) > 0 ? 1 : 0;
+        if (bStock !== aStock) return bStock - aStock;
+        return (a.item.shelf || "").localeCompare(b.item.shelf || "");
+      });
+      return {
+        imgIndex: entry.imgIndex || 0,
+        order: entry.order || 1,
+        rawText: cleaned,
+        orderUnit: String(entry.orderUnit || "").trim(),
+        orderQty: String(entry.orderQty || "").trim(),
+        remark: String(entry.remark || "").trim(),
+        customer: String(entry.customer || "").trim(),
+        checked: false,
+        candidates: scored.slice(0, 6),
+        selectedIdx: 0,
+        showAll: false
+      };
+    }
+
+    function matchEntriesToInventory(entries) {
       const pool = getActivePool();
       const results = [];
-      let order = 1;
-      for (const raw of lines) {
-        const cleaned = cleanOcrLine(raw);
-        if (!cleaned) continue;
-        const scored = [];
-        for (const item of pool) {
-          const score = scoreItemAgainstLine(cleaned, item);
-          if (score >= 0.42) {
-            scored.push({ item, score, exp: calcExpiryInfo(item) });
-          }
+      const perImgCount = {};
+      for (const entry of entries) {
+        const idx = entry.imgIndex || 0;
+        const built = buildMatchedEntry({ ...entry, order: (perImgCount[idx] || 0) + 1 }, pool);
+        if (built) {
+          perImgCount[idx] = built.order;
+          results.push(built);
         }
-        // 分数优先；同分时有库存优先、其次按库位号稳定排序
-        scored.sort((a, b) => {
-          if (Math.abs(b.score - a.score) > 0.04) return b.score - a.score;
-          const aStock = numericQty(a.item.qty) > 0 ? 1 : 0;
-          const bStock = numericQty(b.item.qty) > 0 ? 1 : 0;
-          if (bStock !== aStock) return bStock - aStock;
-          return (a.item.shelf || "").localeCompare(b.item.shelf || "");
-        });
-        results.push({
-          order: order++,
-          rawText: cleaned,
-          checked: false,
-          candidates: scored.slice(0, 6),
-          selectedIdx: 0,
-          showAll: false
-        });
       }
       pickState.results = results;
+      pickState.filterImg = "ALL";
       renderPickResults();
+    }
+
+    function renderPickFilterPills() {
+      const wrap = document.getElementById("pickFilterPills");
+      if (!wrap) return;
+      const imgIndices = Array.from(new Set(pickState.results.map((r) => r.imgIndex))).sort((a, b) => a - b);
+      if (imgIndices.length <= 1) {
+        wrap.innerHTML = "";
+        wrap.classList.add("hidden");
+        return;
+      }
+      wrap.classList.remove("hidden");
+      const pills = [{ key: "ALL", label: `全部（${pickState.results.length}）` }];
+      imgIndices.forEach((i) => {
+        const cnt = pickState.results.filter((r) => r.imgIndex === i).length;
+        pills.push({ key: String(i), label: `图${i + 1}（${cnt}）` });
+      });
+      wrap.innerHTML = pills.map((p) => {
+        const active = String(pickState.filterImg) === p.key;
+        const cls = active
+          ? "px-2.5 py-1 rounded-full text-[11px] font-semibold bg-indigo-600 text-white whitespace-nowrap"
+          : "px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-600 hover:bg-slate-200 whitespace-nowrap";
+        return `<button type="button" data-pick-filter="${p.key}" class="${cls}">${p.label}</button>`;
+      }).join("");
     }
 
     function renderPickResults() {
       const listEl = document.getElementById("pickResultsList");
       const barEl = document.getElementById("pickResultBar");
       const summaryEl = document.getElementById("pickSummaryText");
-      const rows = pickState.results;
+      const allRows = pickState.results;
 
-      if (!rows.length) {
+      if (!allRows.length) {
         barEl.classList.add("hidden");
         listEl.innerHTML = "";
         return;
       }
 
-      const matched = rows.filter((r) => r.candidates.length > 0).length;
-      const unmatched = rows.length - matched;
-      const picked = rows.filter((r) => r.checked).length;
-      summaryEl.textContent = `按图顺序共 ${rows.length} 条 · 已匹配 ${matched}${unmatched ? " · 未匹配 " + unmatched : ""} · 已拣 ${picked}`;
+      renderPickFilterPills();
+      const visibleRows = pickState.filterImg === "ALL"
+        ? allRows.map((r, realIdx) => ({ r, realIdx }))
+        : allRows.map((r, realIdx) => ({ r, realIdx })).filter(({ r }) => String(r.imgIndex) === String(pickState.filterImg));
+
+      const matched = visibleRows.filter(({ r }) => r.candidates.length > 0).length;
+      const unmatched = visibleRows.length - matched;
+      const picked = visibleRows.filter(({ r }) => r.checked).length;
+      const imgCount = new Set(allRows.map((r) => r.imgIndex)).size;
+      summaryEl.textContent = `${imgCount > 1 ? imgCount + " 张图共 " : "按图顺序共 "}${visibleRows.length} 条 · 已匹配 ${matched}${unmatched ? " · 未匹配 " + unmatched : ""} · 已拣 ${picked}`;
       barEl.classList.remove("hidden");
 
-      listEl.innerHTML = rows.map((r, idx) => {
+      listEl.innerHTML = visibleRows.map(({ r, realIdx }) => {
         const hasMatch = r.candidates.length > 0;
         const chosen = hasMatch ? r.candidates[r.selectedIdx] || r.candidates[0] : null;
         const item = chosen ? chosen.item : null;
@@ -1447,20 +1504,31 @@
         const rowStyle = r.checked
           ? "bg-slate-50 border-slate-200 opacity-60"
           : (hasMatch ? "bg-white border-slate-200" : "bg-amber-50/40 border-amber-200");
+        const orderLabel = imgCount > 1 ? `图${r.imgIndex + 1} #${r.order}` : `#${r.order}`;
+        const hasMeta = r.orderQty || r.orderUnit || r.remark || r.customer;
 
         return `
           <div class="rounded-2xl border p-3 transition ${rowStyle}">
             <div class="flex items-start gap-2.5">
               <label class="pt-0.5 shrink-0 cursor-pointer">
-                <input type="checkbox" data-pick-action="check" data-idx="${idx}" ${r.checked ? "checked" : ""} class="w-4 h-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500" />
+                <input type="checkbox" data-pick-action="check" data-idx="${realIdx}" ${r.checked ? "checked" : ""} class="w-4 h-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500" />
               </label>
               <div class="min-w-0 flex-1 space-y-1">
                 <div class="flex items-start justify-between gap-2">
                   <div class="min-w-0 flex-1">
                     <div class="flex items-center gap-1.5 flex-wrap">
-                      <span class="px-1.5 py-0.5 rounded-md bg-slate-900 text-white text-[10px] font-bold">#${r.order}</span>
+                      <span class="px-1.5 py-0.5 rounded-md bg-slate-900 text-white text-[10px] font-bold shrink-0">${orderLabel}</span>
                       <span class="text-xs sm:text-sm font-bold text-slate-900 break-words ${r.checked ? "line-through" : ""}">${escapeHtml(r.rawText)}</span>
                     </div>
+
+                    ${hasMeta ? `
+                      <div class="flex items-center gap-1.5 flex-wrap mt-1">
+                        ${(r.orderQty || r.orderUnit) ? `<span class="px-1.5 py-0.5 rounded-md bg-sky-50 text-sky-700 border border-sky-200 text-[10px] font-semibold">出库 ${escapeHtml((r.orderQty + " " + r.orderUnit).trim())}</span>` : ""}
+                        ${r.customer ? `<span class="px-1.5 py-0.5 rounded-md bg-purple-50 text-purple-700 border border-purple-200 text-[10px] font-semibold">客户：${escapeHtml(r.customer)}</span>` : ""}
+                        ${r.remark ? `<span class="px-1.5 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-semibold">备注：${escapeHtml(r.remark)}</span>` : ""}
+                      </div>
+                    ` : ""}
+
                     ${item ? `
                       <div class="text-[11px] text-slate-500 mt-1 flex items-center gap-1.5 flex-wrap">
                         <span>库房：${escapeHtml(item.name)}</span>
@@ -1480,14 +1548,14 @@
                       </div>
                       <div class="text-[10px] text-indigo-700 font-semibold mt-0.5">${escapeHtml(item.warehouse || "")}</div>
                     ` : `
-                      <button type="button" data-pick-action="search" data-idx="${idx}" class="px-2.5 py-1 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 text-xs font-semibold">去搜货位</button>
+                      <button type="button" data-pick-action="search" data-idx="${realIdx}" class="px-2.5 py-1 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 text-xs font-semibold">去搜货位</button>
                     `}
                   </div>
                 </div>
 
                 ${extraCount > 0 ? `
                   <div class="pt-1 flex items-center gap-2">
-                    <button type="button" data-pick-action="toggle-more" data-idx="${idx}" class="text-[11px] text-indigo-600 hover:underline font-medium">
+                    <button type="button" data-pick-action="toggle-more" data-idx="${realIdx}" class="text-[11px] text-indigo-600 hover:underline font-medium">
                       ${r.showAll ? "收起其他候选货位" : `另有 ${extraCount} 个候选货位（点此切换）`}
                     </button>
                   </div>
@@ -1498,7 +1566,7 @@
                     ${r.candidates.map((c, cIdx) => {
                       if (cIdx === r.selectedIdx) return "";
                       return `
-                        <button type="button" data-pick-action="select-cand" data-idx="${idx}" data-cidx="${cIdx}" class="w-full text-left flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-slate-50 hover:bg-indigo-50 border border-slate-200 text-[11px] transition">
+                        <button type="button" data-pick-action="select-cand" data-idx="${realIdx}" data-cidx="${cIdx}" class="w-full text-left flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-slate-50 hover:bg-indigo-50 border border-slate-200 text-[11px] transition">
                           <span class="truncate text-slate-700">${escapeHtml(c.item.name)}（${escapeHtml(c.item.qty)}${escapeHtml(c.item.unit || "")}）</span>
                           <span class="shrink-0 font-bold text-indigo-700">${escapeHtml(c.item.warehouse)} · ${escapeHtml(c.item.shelf)}</span>
                         </button>
@@ -1513,81 +1581,271 @@
       }).join("");
     }
 
-    function drawCropPreview(enhance = false) {
-      const img = pickState.imageObj;
-      const canvas = document.getElementById("pickPreviewCanvas");
-      if (!img || !canvas) return null;
-      const ratio = pickState.cropPct / 100;
-      const sx = 0;
-      const sy = 0;
+    function clusterLines(positions, gap = 6) {
+      if (!positions.length) return [];
+      const clusters = [[positions[0]]];
+      for (let i = 1; i < positions.length; i++) {
+        const last = clusters[clusters.length - 1];
+        if (positions[i] - last[last.length - 1] <= gap) {
+          last.push(positions[i]);
+        } else {
+          clusters.push([positions[i]]);
+        }
+      }
+      return clusters.map((c) => Math.round(c.reduce((a, b) => a + b, 0) / c.length));
+    }
+
+    // 预处理图片：平滑灰度 + 检测横竖表格线位置 + 擦除表格黑线
+    function prepareTableCanvas(img, cropPct = 100, enhance = true, targetCanvas = null) {
+      const canvas = targetCanvas || document.createElement("canvas");
+      const ratio = cropPct / 100;
       const sw = Math.max(1, Math.round(img.width * ratio));
       const sh = img.height;
-      // 放大过小图片提升 OCR 准确率，但限制最大像素防止手机内存溢出
-      const targetScale = sw < 600 ? Math.min(2.2, 700 / sw) : (sw > 1400 ? 1400 / sw : 1);
-      canvas.width = Math.round(sw * targetScale);
-      canvas.height = Math.round(sh * targetScale);
+      const targetWidth = cropPct >= 80 ? 1500 : 1100;
+      const targetScale = sw < targetWidth ? Math.min(2.6, targetWidth / sw) : (sw > 1900 ? 1900 / sw : 1);
+      const w = Math.round(sw * targetScale);
+      const h = Math.round(sh * targetScale);
+      canvas.width = w;
+      canvas.height = h;
       const ctx = canvas.getContext("2d");
       ctx.fillStyle = "#ffffff";
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.drawImage(img, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+      ctx.fillRect(0, 0, w, h);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(img, 0, 0, sw, sh, 0, 0, w, h);
+
+      let hLines = [];
+      let vLines = [];
+
       if (enhance) {
-        const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const imgData = ctx.getImageData(0, 0, w, h);
         const d = imgData.data;
-        for (let i = 0; i < d.length; i += 4) {
-          const gray = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-          // 轻度增强对比度，保留细笔画
-          const v = gray > 205 ? 255 : (gray < 105 ? 0 : Math.min(255, Math.max(0, (gray - 105) * 2.5)));
+        const grays = new Uint8Array(w * h);
+        for (let i = 0, p = 0; i < d.length; i += 4, p++) {
+          let g = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+          if (g > 228) g = 255;
+          else if (g < 45) g = 0;
+          else g = Math.min(255, Math.max(0, (g - 45) * (255 / 183)));
+          grays[p] = g;
+        }
+
+        // 检测横向表格线（>55% 深色像素）
+        const rawH = [];
+        for (let y = 0; y < h; y++) {
+          let cnt = 0;
+          const base = y * w;
+          for (let x = 0; x < w; x++) {
+            if (grays[base + x] < 195) cnt++;
+          }
+          if (cnt > w * 0.55) rawH.push(y);
+        }
+        hLines = clusterLines(rawH, Math.max(4, Math.round(h * 0.006)));
+
+        // 检测纵向表格线（>65% 深色像素）
+        const rawV = [];
+        for (let x = 0; x < w; x++) {
+          let cnt = 0;
+          for (let y = 0; y < h; y++) {
+            if (grays[y * w + x] < 195) cnt++;
+          }
+          if (cnt > h * 0.65) rawV.push(x);
+        }
+        vLines = clusterLines(rawV, Math.max(4, Math.round(w * 0.008)));
+
+        // 擦除检测到的横向线
+        rawH.forEach((y) => {
+          const base = y * w;
+          for (let x = 0; x < w; x++) grays[base + x] = 255;
+        });
+        // 擦除检测到的纵向线
+        rawV.forEach((x) => {
+          for (let y = 0; y < h; y++) grays[y * w + x] = 255;
+        });
+
+        for (let i = 0, p = 0; i < d.length; i += 4, p++) {
+          const v = grays[p];
           d[i] = d[i + 1] = d[i + 2] = v;
         }
         ctx.putImageData(imgData, 0, 0);
       }
-      return canvas;
+
+      return { canvas, width: w, height: h, hLines, vLines };
     }
 
-    async function runOcrOnCurrentImage() {
-      if (!pickState.imageObj) return;
-      const canvas = drawCropPreview(true);
-      if (!canvas) return;
+    function renderThumbStrip() {
+      const strip = document.getElementById("pickThumbStrip");
+      const countEl = document.getElementById("pickImageCount");
+      countEl.textContent = pickState.images.length;
+      if (!pickState.images.length) {
+        strip.innerHTML = "";
+        return;
+      }
+      strip.innerHTML = pickState.images.map((im, i) => `
+        <div class="shrink-0 relative rounded-xl overflow-hidden border border-slate-200 bg-white w-16 h-12">
+          <img src="${im.dataUrl}" alt="图${i + 1}" class="w-full h-full object-cover" />
+          <span class="absolute top-0.5 left-0.5 px-1 rounded bg-slate-900/80 text-white text-[9px] font-bold">图${i + 1}</span>
+        </div>
+      `).join("");
+    }
 
-      setPickStatus("正在准备中文识别引擎（首次加载约需 5～15 秒）...", "info", 0.05);
-      try {
-        const Tesseract = await loadTesseractScript();
-        if (!pickState.worker) {
-          pickState.worker = await Tesseract.createWorker("chi_sim", 1, {
-            logger: (m) => {
-              if (!m || !m.status) return;
-              const labelMap = {
-                "loading tesseract core": "正在加载识别核心",
-                "initializing tesseract": "正在初始化识别器",
-                "loading language traineddata": "正在下载中文识别字库",
-                "initializing api": "正在准备识别",
-                "recognizing text": "正在按图片顺序识别品名"
-              };
-              const zh = labelMap[m.status] || m.status;
-              const p = typeof m.progress === "number" ? m.progress : null;
-              setPickStatus(p !== null ? `${zh}（${Math.round(p * 100)}%）` : zh, "info", p);
-            }
-          });
+    function extractTableEntriesFromOcr(data, meta, imgIndex) {
+      const { width, height, hLines, vLines } = meta;
+      const words = (data && Array.isArray(data.words)) ? data.words.filter((w) => w.text && w.text.trim()) : [];
+
+      // 确保有合理的列边界（若识别出 4+ 条竖线，按真实表格网格切列）
+      let cols = [];
+      if (pickState.fullTable && vLines.length >= 4) {
+        const edges = [0, ...vLines.filter((x) => x > width * 0.03 && x < width * 0.97), width];
+        for (let i = 0; i < edges.length - 1; i++) {
+          if (edges[i + 1] - edges[i] > width * 0.04) {
+            cols.push([edges[i], edges[i + 1]]);
+          }
+        }
+      }
+
+      // 若成功检测到 5+ 列（商品名称 | 单位 | 订单数量 | 厨房/备注 | 酒店/客户 [| 供应商]）
+      if (cols.length >= 4 && words.length > 0) {
+        let rows = [];
+        if (hLines.length >= 3) {
+          const yEdges = [0, ...hLines.filter((y) => y > height * 0.01 && y < height * 0.99), height];
+          for (let i = 0; i < yEdges.length - 1; i++) {
+            if (yEdges[i + 1] - yEdges[i] > 12) rows.push([yEdges[i], yEdges[i + 1]]);
+          }
         }
 
-        const { data } = await pickState.worker.recognize(canvas);
-        // 保持与图片从上到下的行顺序一致
-        const lines = (data.lines && data.lines.length)
-          ? data.lines
-              .slice()
-              .sort((a, b) => ((a.bbox && a.bbox.y0) || 0) - ((b.bbox && b.bbox.y0) || 0))
-              .map((l) => l.text)
-          : String(data.text || "").split(/\r?\n/);
+        const getColIndex = (xc) => {
+          for (let c = 0; c < cols.length; c++) {
+            if (xc >= cols[c][0] && xc <= cols[c][1]) return c;
+          }
+          return 0;
+        };
 
-        // 同步到备用文本框方便用户微调错别字
-        const cleanedLines = lines.map(cleanOcrLine).filter(Boolean);
-        document.getElementById("pickTextInput").value = cleanedLines.join("\n");
+        const parseRowWords = (rWords) => {
+          const buckets = cols.map(() => []);
+          rWords.sort((a, b) => {
+            const ya = a.bbox ? (a.bbox.y0 + a.bbox.y1) / 2 : 0;
+            const yb = b.bbox ? (b.bbox.y0 + b.bbox.y1) / 2 : 0;
+            if (Math.abs(ya - yb) > 16) return ya - yb;
+            return ((a.bbox && a.bbox.x0) || 0) - ((b.bbox && b.bbox.x0) || 0);
+          });
+          rWords.forEach((wd) => {
+            const xc = wd.bbox ? (wd.bbox.x0 + wd.bbox.x1) / 2 : 0;
+            buckets[getColIndex(xc)].push(wd.text.trim());
+          });
+          const joinClean = (arr) => arr.join(" ").replace(/\s+/g, " ").trim();
+          const name = joinClean(buckets[0]);
+          const unit = cols.length >= 2 ? joinClean(buckets[1]).replace(/\s+/g, "") : "";
+          const qty = cols.length >= 3 ? joinClean(buckets[2]).replace(/[^0-9.]/g, "") : "";
+          const remark = cols.length >= 4 ? joinClean(buckets[3]) : "";
+          const customer = cols.length >= 5 ? joinClean(buckets[4]).replace(/\s+/g, "") : "";
+          if (!name || isHeaderRowObj(name, remark, customer)) return null;
+          return { imgIndex, rawText: name, orderUnit: unit, orderQty: qty, remark, customer };
+        };
 
-        matchLinesToInventory(cleanedLines);
+        if (rows.length >= 2) {
+          const out = [];
+          for (const [y0, y1] of rows) {
+            const rWords = words.filter((wd) => {
+              if (!wd.bbox) return false;
+              const yc = (wd.bbox.y0 + wd.bbox.y1) / 2;
+              return yc >= y0 && yc <= y1;
+            });
+            if (!rWords.length) continue;
+            const parsed = parseRowWords(rWords);
+            if (parsed) out.push(parsed);
+          }
+          if (out.length > 0) return out;
+        }
+
+        // 若横线没抓全，退回按 Tesseract line 分行 + 列边界分桶
+        if (data.lines && data.lines.length) {
+          const out = [];
+          const sortedLines = data.lines.slice().sort((a, b) => ((a.bbox && a.bbox.y0) || 0) - ((b.bbox && b.bbox.y0) || 0));
+          for (const ln of sortedLines) {
+            const lWords = (ln.words && ln.words.length) ? ln.words : words.filter((wd) => {
+              if (!wd.bbox || !ln.bbox) return false;
+              const yc = (wd.bbox.y0 + wd.bbox.y1) / 2;
+              return yc >= ln.bbox.y0 - 4 && yc <= ln.bbox.y1 + 4;
+            });
+            const parsed = parseRowWords(lWords);
+            if (parsed) out.push(parsed);
+          }
+          if (out.length > 0) return out;
+        }
+      }
+
+      // 兜底：无明显网格线时，按从上到下纯行文本处理
+      const rawLines = (data.lines && data.lines.length)
+        ? data.lines
+            .slice()
+            .sort((a, b) => ((a.bbox && a.bbox.y0) || 0) - ((b.bbox && b.bbox.y0) || 0))
+            .map((l) => l.text)
+        : String(data.text || "").split(/\r?\n/);
+
+      return rawLines
+        .map((txt) => ({ imgIndex, rawText: txt, orderUnit: "", orderQty: "", remark: "", customer: "" }))
+        .filter((e) => !isHeaderRowObj(e.rawText, "", "") && cleanOcrLine(e.rawText));
+    }
+
+    async function ensureOcrWorker() {
+      const Tesseract = await loadTesseractScript();
+      if (!pickState.worker) {
+        pickState.worker = await Tesseract.createWorker("chi_sim", 1, {
+          logger: (m) => {
+            if (!m || !m.status) return;
+            const labelMap = {
+              "loading tesseract core": "正在加载识别核心",
+              "initializing tesseract": "正在初始化识别器",
+              "loading language traineddata": "正在下载中文识别字库",
+              "initializing api": "正在准备识别",
+              "recognizing text": "正在识别表格文字"
+            };
+            const zh = labelMap[m.status] || m.status;
+            const p = typeof m.progress === "number" ? m.progress : null;
+            setPickStatus(p !== null ? `${zh}（${Math.round(p * 100)}%）` : zh, "info", p);
+          }
+        });
+        await pickState.worker.setParameters({
+          tessedit_pageseg_mode: "6",
+          preserve_interword_spaces: "1"
+        });
+      }
+      return pickState.worker;
+    }
+
+    async function runOcrOnAllImages() {
+      if (!pickState.images.length) return;
+      renderThumbStrip();
+
+      const previewCanvas = document.getElementById("pickPreviewCanvas");
+      prepareTableCanvas(pickState.images[0].img, pickState.cropPct, false, previewCanvas);
+
+      setPickStatus(`准备识别 ${pickState.images.length} 张表格（首次加载字库约需 5～15 秒）...`, "info", 0.05);
+      try {
+        const worker = await ensureOcrWorker();
+        let allEntries = [];
+        for (let i = 0; i < pickState.images.length; i++) {
+          setPickStatus(`正在识别第 ${i + 1} / ${pickState.images.length} 张表格...`, "info", i / pickState.images.length);
+          const meta = prepareTableCanvas(pickState.images[i].img, pickState.cropPct, true, null);
+          const { data } = await worker.recognize(meta.canvas);
+          const entries = extractTableEntriesFromOcr(data, meta, i);
+          allEntries = allEntries.concat(entries);
+        }
+
+        // 同步到备用文本框（制表符分隔，方便改错字后重新匹配）
+        const textLines = allEntries.map((e) => {
+          if (e.orderUnit || e.orderQty || e.remark || e.customer) {
+            return [e.rawText, e.orderUnit, e.orderQty, e.remark, e.customer].join("\t");
+          }
+          return e.rawText;
+        });
+        document.getElementById("pickTextInput").value = textLines.join("\n");
+
+        matchEntriesToInventory(allEntries);
         if (pickState.results.length > 0) {
-          setPickStatus(`识别完成：已按图片顺序提取 ${pickState.results.length} 条货品。\n如有个别字识别偏差，可展开下方文本框改字后点「按顺序匹配货位」。`, "success", null);
+          setPickStatus(`全部识别完成：共处理 ${pickState.images.length} 张表格，提取 ${pickState.results.length} 条出库记录。\n如有个别字偏差，可展开下方文本框改字后点「按顺序匹配货位」。`, "success", null);
         } else {
-          setPickStatus("未从裁切区域识别出有效品名。\n请拖动上方滑块调整「左侧识别区域」宽度后点「重新识别」，或粘贴提取的文字。", "error", null);
+          setPickStatus("未识别出有效出库记录。\n请确认「整表识别」已勾选或拖动滑块调整宽度后重试，也可以粘贴微信/QQ提取的文字。", "error", null);
         }
       } catch (err) {
         const raw = String((err && (err.message || err)) || "");
@@ -1603,34 +1861,56 @@
       document.getElementById("pickModal").classList.add("hidden");
     });
 
-    document.getElementById("pickImageInput").addEventListener("change", (e) => {
-      const file = e.target.files[0];
-      if (!file) return;
-      const reader = new FileReader();
-      reader.onload = (evt) => {
-        const img = new Image();
-        img.onload = () => {
-          pickState.imageObj = img;
-          document.getElementById("pickCropWrap").classList.remove("hidden");
-          drawCropPreview(false);
-          runOcrOnCurrentImage();
+    function loadImageFile(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = (evt) => {
+          const img = new Image();
+          img.onload = () => resolve({ name: file.name, dataUrl: evt.target.result, img });
+          img.onerror = () => reject(new Error(file.name));
+          img.src = evt.target.result;
         };
-        img.onerror = () => setPickStatus("图片加载失败，请换一张截图重试。", "error", null);
-        img.src = evt.target.result;
-      };
-      reader.onerror = () => setPickStatus("无法读取该图片，请从相册或本地文件夹重新选择。", "error", null);
-      reader.readAsDataURL(file);
+        reader.onerror = () => reject(new Error(file.name));
+        reader.readAsDataURL(file);
+      });
+    }
+
+    document.getElementById("pickImageInput").addEventListener("change", async (e) => {
+      const files = Array.from(e.target.files || []);
+      if (!files.length) return;
+      try {
+        const loaded = await Promise.all(files.map(loadImageFile));
+        pickState.images = loaded;
+        document.getElementById("pickCropWrap").classList.remove("hidden");
+        runOcrOnAllImages();
+      } catch (err) {
+        setPickStatus("有图片加载失败，请重新从相册选择。", "error", null);
+      }
       e.target.value = "";
     });
 
-    document.getElementById("pickCropRange").addEventListener("input", (e) => {
-      pickState.cropPct = parseInt(e.target.value, 10) || 33;
+    document.getElementById("pickFullTableToggle").addEventListener("change", (e) => {
+      pickState.fullTable = e.target.checked;
+      pickState.cropPct = pickState.fullTable ? 100 : 33;
+      document.getElementById("pickCropRange").value = pickState.cropPct;
       document.getElementById("pickCropLabel").textContent = pickState.cropPct + "%";
-      drawCropPreview(false);
+      if (pickState.images.length) {
+        prepareTableCanvas(pickState.images[0].img, pickState.cropPct, false, document.getElementById("pickPreviewCanvas"));
+      }
+    });
+
+    document.getElementById("pickCropRange").addEventListener("input", (e) => {
+      pickState.cropPct = parseInt(e.target.value, 10) || 100;
+      document.getElementById("pickCropLabel").textContent = pickState.cropPct + "%";
+      pickState.fullTable = pickState.cropPct >= 80;
+      document.getElementById("pickFullTableToggle").checked = pickState.fullTable;
+      if (pickState.images.length) {
+        prepareTableCanvas(pickState.images[0].img, pickState.cropPct, false, document.getElementById("pickPreviewCanvas"));
+      }
     });
 
     document.getElementById("btnRerunOcr").addEventListener("click", () => {
-      runOcrOnCurrentImage();
+      runOcrOnAllImages();
     });
 
     document.getElementById("btnMatchPickText").addEventListener("click", () => {
@@ -1640,8 +1920,29 @@
         setPickStatus("请先在文本框中粘贴要出库的品名（每行一个）。", "error", null);
         return;
       }
-      matchLinesToInventory(lines);
+      const entries = lines.map((line) => {
+        if (line.includes("\t")) {
+          const cols = line.split("\t");
+          return {
+            imgIndex: 0,
+            rawText: (cols[0] || "").trim(),
+            orderUnit: (cols[1] || "").trim(),
+            orderQty: (cols[2] || "").trim(),
+            remark: (cols[3] || "").trim(),
+            customer: (cols[4] || "").trim()
+          };
+        }
+        return { imgIndex: 0, rawText: line, orderUnit: "", orderQty: "", remark: "", customer: "" };
+      });
+      matchEntriesToInventory(entries);
       setPickStatus(`已按顺序匹配 ${pickState.results.length} 条货品。`, "success", null);
+    });
+
+    document.getElementById("pickFilterPills").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-pick-filter]");
+      if (!btn) return;
+      pickState.filterImg = btn.dataset.pickFilter;
+      renderPickResults();
     });
 
     document.getElementById("pickResultsList").addEventListener("change", (e) => {
@@ -1682,7 +1983,8 @@
 
     document.getElementById("btnClearPick").addEventListener("click", () => {
       pickState.results = [];
-      pickState.imageObj = null;
+      pickState.images = [];
+      pickState.filterImg = "ALL";
       document.getElementById("pickCropWrap").classList.add("hidden");
       document.getElementById("pickTextInput").value = "";
       setPickStatus("", "info", null);
@@ -1691,10 +1993,20 @@
 
     document.getElementById("btnCopyPickList").addEventListener("click", () => {
       if (!pickState.results.length) return;
-      const lines = pickState.results.map((r) => {
+      const multi = new Set(pickState.results.map((r) => r.imgIndex)).size > 1;
+      const rows = pickState.filterImg === "ALL"
+        ? pickState.results
+        : pickState.results.filter((r) => String(r.imgIndex) === String(pickState.filterImg));
+      const lines = rows.map((r) => {
+        const prefix = multi ? `[图${r.imgIndex + 1} #${r.order}]` : `${r.order}.`;
+        const metaParts = [];
+        if (r.orderQty || r.orderUnit) metaParts.push(`${r.orderQty}${r.orderUnit}`);
+        if (r.remark) metaParts.push(`备注:${r.remark}`);
+        if (r.customer) metaParts.push(`客户:${r.customer}`);
+        const metaStr = metaParts.length ? ` | ${metaParts.join(" | ")}` : "";
         const chosen = r.candidates.length ? (r.candidates[r.selectedIdx] || r.candidates[0]) : null;
-        if (!chosen) return `${r.order}. ${r.rawText} -> 【未匹配货位】`;
-        return `${r.order}. ${r.rawText} -> ${chosen.item.warehouse} · ${chosen.item.shelf}（${chosen.item.name}，库存${chosen.item.qty}${chosen.item.unit || ""}）`;
+        if (!chosen) return `${prefix} ${r.rawText}${metaStr} -> 【未匹配货位】`;
+        return `${prefix} ${r.rawText}${metaStr} -> ${chosen.item.warehouse} · ${chosen.item.shelf}（${chosen.item.name}，库存${chosen.item.qty}${chosen.item.unit || ""}）`;
       });
       const out = lines.join("\n");
       const fallbackCopy = () => {
